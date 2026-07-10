@@ -1,4 +1,4 @@
-FROM 288761735648.dkr.ecr.us-east-1.amazonaws.com/safetyculture/node:22-builder-alpine-3.19 AS builder
+FROM 288761735648.dkr.ecr.us-east-1.amazonaws.com/safetyculture/node:22-builder-alpine-3.22 AS builder
 
 ENV HOME /usr/src/app
 
