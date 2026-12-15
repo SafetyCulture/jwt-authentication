@@ -11,7 +11,9 @@
 #   anything else                     -> patch
 #
 # On the default branch: vX.Y.Z
-# On any other branch:   vX.Y.Z-preview.<branch-slug>.<sha8>
+# On any other branch:   vX.Y.Z-preview.<branch-slug>.g<sha8>
+#
+# Exits 3 when there are no commits since the last release tag.
 
 set -o errexit
 set -o nounset
@@ -121,7 +123,14 @@ apply_bump() {
 
 branch_slug() {
   local branch="$1"
-  echo "${branch}" | sed 's/[^0-9A-Za-z-]/-/g' | sed 's/--*/-/g' | sed 's/^-//;s/-$//'
+  local slug
+  slug=$(echo "${branch}" | sed 's/[^0-9A-Za-z-]/-/g' | sed 's/--*/-/g' | sed 's/^-//;s/-$//')
+  # A semver identifier that is all digits must not have a leading zero, and an
+  # empty one is invalid, so the slug always starts with a letter.
+  case "${slug}" in
+    [A-Za-z]*) echo "${slug}" ;;
+    *) echo "b${slug}" ;;
+  esac
 }
 
 auto_version_main() {
@@ -145,8 +154,8 @@ auto_version_main() {
       echo "v0.0.1"
       return
     fi
-    echo "Error: no commits since ${latest_tag}" >&2
-    exit 1
+    echo "No commits since ${latest_tag}" >&2
+    exit 3
   fi
 
   local bump
@@ -169,7 +178,7 @@ auto_version() {
     slug=$(branch_slug "${branch}")
     local sha
     sha=$(git rev-parse --short=8 "${BUILDKITE_COMMIT:-HEAD}")
-    version="${version}-preview.${slug}.${sha}"
+    version="${version}-preview.${slug}.g${sha}"
   fi
 
   echo "${version}"

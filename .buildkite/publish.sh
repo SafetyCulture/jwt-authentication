@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Publishes the package to GitHub Packages with a version from auto-version.sh.
-# On the default branch it also writes that version to package.json, commits it
-# and tags the commit, so package.json tracks the latest release.
+# Publishes the version from the release-version meta-data to GitHub Packages.
+# On the default branch it publishes the tagged release commit, so the package
+# always matches its tag; elsewhere it publishes the build commit as a preview.
 #
-# GITHUB_TOKEN (releaser-packages) and GH_RELEASE_TOKEN (releaser) come from the
-# gh-authenticator plugin on the step.
+# GITHUB_TOKEN comes from the gh-authenticator plugin (type releaser-packages).
 
 set -o nounset
 set -o errexit
@@ -12,41 +11,16 @@ set -o pipefail
 
 : "${GITHUB_TOKEN:?GITHUB_TOKEN is not set}"
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-
-git fetch --tags --quiet origin
-if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-  git fetch --unshallow --quiet origin
-fi
-
-DEFAULT_BRANCH="${BUILDKITE_PIPELINE_DEFAULT_BRANCH:-$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's#^origin/##')}"
-export RELEASE_BRANCH="$DEFAULT_BRANCH"
-
-on_default_branch() {
-  [ "$BUILDKITE_BRANCH" = "$DEFAULT_BRANCH" ]
-}
-
-if on_default_branch; then
-  git checkout --quiet "$BUILDKITE_BRANCH"
-  git pull --quiet --ff-only origin "$BUILDKITE_BRANCH"
-fi
-
-if ! VERSION="$(bash "$SCRIPT_DIR/auto-version.sh" 2>&1)"; then
-  case "$VERSION" in
-    *"no commits since"*)
-      echo "Nothing to release: ${VERSION}"
-      exit 0
-      ;;
-  esac
-  echo "$VERSION" >&2
-  exit 1
-fi
+VERSION="$(buildkite-agent meta-data get release-version)"
 NPM_VERSION="${VERSION#v}"
+DEFAULT_BRANCH="${BUILDKITE_PIPELINE_DEFAULT_BRANCH:-$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's#^origin/##')}"
 
-if on_default_branch; then
+if [ "$BUILDKITE_BRANCH" = "$DEFAULT_BRANCH" ]; then
+  git fetch --quiet origin "refs/tags/${VERSION}:refs/tags/${VERSION}"
+  git checkout --quiet "refs/tags/${VERSION}"
   DIST_TAG="latest"
 else
-  DIST_TAG="$(printf '%s' "$BUILDKITE_BRANCH" | tr -c '0-9A-Za-z-' '-')"
+  DIST_TAG="preview-$(printf '%s' "$BUILDKITE_BRANCH" | tr -c '0-9A-Za-z-' '-')"
 fi
 
 NPM_AUTH_CONFIG="$(mktemp)"
@@ -58,18 +32,15 @@ export NPM_CONFIG_USERCONFIG="$NPM_AUTH_CONFIG"
 echo "--- :npm: Installing dependencies"
 npm ci
 
-PACKAGE_NAME="$(node -p 'require("./package.json").name')"
-npm version --no-git-tag-version --allow-same-version "$NPM_VERSION"
+if [ "$BUILDKITE_BRANCH" != "$DEFAULT_BRANCH" ]; then
+  npm version --no-git-tag-version --allow-same-version --ignore-scripts "$NPM_VERSION" >/dev/null
+fi
 
-if on_default_branch; then
-  export GIT_COMMITTER_NAME="$BUILDKITE_BUILD_CREATOR"
-  export GIT_COMMITTER_EMAIL="$BUILDKITE_BUILD_CREATOR_EMAIL"
-  git add package.json
-  if [ -f package-lock.json ]; then
-    git add package-lock.json
-  fi
-  git commit --quiet -m "${NPM_VERSION} [skip ci]" --author="$BUILDKITE_BUILD_CREATOR <$BUILDKITE_BUILD_CREATOR_EMAIL>"
-  git tag "$VERSION"
+PACKAGE_NAME="$(node -p 'require("./package.json").name')"
+RECORDED="$(node -p 'require("./package.json").version')"
+if [ "$RECORDED" != "$NPM_VERSION" ]; then
+  echo "package.json has ${RECORDED}, expected ${NPM_VERSION}" >&2
+  exit 1
 fi
 
 echo "--- :npm: Publishing ${PACKAGE_NAME}@${NPM_VERSION} (dist-tag ${DIST_TAG})"
@@ -78,14 +49,3 @@ if npm view "${PACKAGE_NAME}@${NPM_VERSION}" version >/dev/null 2>&1; then
 else
   npm publish --tag "$DIST_TAG"
 fi
-
-if ! on_default_branch; then
-  exit 0
-fi
-
-: "${GH_RELEASE_TOKEN:?GH_RELEASE_TOKEN is not set}"
-
-echo "--- :git: Pushing ${NPM_VERSION} [skip ci] and tag ${VERSION}"
-push_url="https://x-access-token:${GH_RELEASE_TOKEN}@github.com/${BUILDKITE_REPO#*github.com[:/]}"
-git push --quiet "$push_url" "HEAD:${BUILDKITE_BRANCH}"
-git push --quiet "$push_url" "$VERSION"

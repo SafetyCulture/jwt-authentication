@@ -11,15 +11,28 @@ steps:
   - block: "Publish branch to GitHub registry"
     if: build.branch != pipeline.default_branch
 
-  - label: ":npm: Publish to GitHub registry"
+  - label: ":label: Release version"
+    if: build.branch == pipeline.default_branch
+    command: .buildkite/release-version.sh
+    image: *image-node
     concurrency: 1
-    concurrency_group: "jwt-authentication/release-${BUILDKITE_BRANCH}"
+    concurrency_group: "jwt-authentication/release"
+    plugins:
+      - safetyculture/gh-authenticator#latest:
+          type: releaser
+          env-var: GH_RELEASE_TOKEN
+
+  - label: ":label: Preview version"
+    if: build.branch != pipeline.default_branch
+    command: .buildkite/release-version.sh
+    image: *image-node
+
+  - wait: ~
+
+  - label: ":npm: Publish to GitHub registry"
     command: .buildkite/publish.sh
     image: *image-node
     timeout_in_minutes: 20
     plugins:
       - safetyculture/gh-authenticator#latest:
           type: releaser-packages
-      - safetyculture/gh-authenticator#latest:
-          type: releaser
-          env-var: GH_RELEASE_TOKEN
