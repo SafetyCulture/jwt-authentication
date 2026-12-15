@@ -9,9 +9,11 @@ steps:
   - wait: ~
 
   - block: "Publish branch to GitHub registry"
-    branches: "!master"
+    if: build.branch != pipeline.default_branch
 
   - label: ":npm: Publish to GitHub registry"
+    concurrency: 1
+    concurrency_group: "jwt-authentication/release-${BUILDKITE_BRANCH}"
     command: .buildkite/publish.sh
     image: *image-node
     timeout_in_minutes: 20
