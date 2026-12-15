@@ -49,12 +49,25 @@ steps:
 
   - wait: ~
 
-  - label: ":npm: Publish to GitHub registry"
-    command: .buildkite/publish.sh
+  - label: ":package: Pack"
+    command: .buildkite/pack.sh
     image: *image-node
     timeout_in_minutes: 20
     env: *node-store-env
     plugins:
+      - safetyculture/secrets#latest:
+          global:
+            - github-token
+      - *node-store
+
+  - wait: ~
+
+  - label: ":npm: Publish to GitHub registry"
+    command: .buildkite/publish.sh
+    image: *image-node
+    timeout_in_minutes: 10
+    concurrency: 1
+    concurrency_group: "jwt-authentication/publish"
+    plugins:
       - safetyculture/gh-authenticator#latest:
           type: releaser-packages
-      - *node-store

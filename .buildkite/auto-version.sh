@@ -15,6 +15,7 @@
 # On any other branch:   vX.Y.Z-preview.<branch-slug>.g<sha8>
 #
 # Exits 3 when there are no commits since the last release tag.
+# With --latest-tag, prints the latest release tag reachable from HEAD instead.
 
 set -o errexit
 set -o nounset
@@ -33,18 +34,20 @@ RELEASE_BRANCH="${RELEASE_BRANCH:-${BUILDKITE_PIPELINE_DEFAULT_BRANCH:-main}}"
 find_latest_release_tag() {
   # Use git describe to find the most-recent stable release tag reachable from
   # HEAD, so an older but higher tag on another line of history is ignored.
+  # Prints nothing when there is no release tag.
   #
   # --match limits to vX.Y.Z shape. --exclude drops pre-release/build-metadata
-  # suffixes (vX.Y.Z-rc.1, vX.Y.Z+build.42).
+  # suffixes (vX.Y.Z-rc.1, vX.Y.Z+build.42). The glob also admits names such as
+  # v1.2.3docs, so those are excluded one by one until a strict match is found.
   local tag
-  tag=$(git describe --tags --abbrev=0 \
-        --match='v[0-9]*.[0-9]*.[0-9]*' \
-        --exclude='v*-*' \
-        --exclude='v*+*' \
-        2>/dev/null || true)
-  if [[ -z "${tag}" ]]; then
-    tag="v0.0.0"
-  fi
+  local -a excludes=(--exclude='v*-*' --exclude='v*+*')
+  while :; do
+    tag=$(git describe --tags --abbrev=0 --match='v[0-9]*.[0-9]*.[0-9]*' "${excludes[@]}" 2>/dev/null || true)
+    if [[ -z "${tag}" || "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      break
+    fi
+    excludes+=(--exclude="${tag}")
+  done
   echo "${tag}"
 }
 
@@ -135,23 +138,24 @@ branch_slug() {
 }
 
 auto_version_main() {
-  local latest_tag
+  local latest_tag base
   latest_tag=$(find_latest_release_tag)
+  base="${latest_tag:-v0.0.0}"
 
-  if [[ ! "${latest_tag}" =~ ${SEMVER_REGEX} ]]; then
+  if [[ ! "${base}" =~ ${SEMVER_REGEX} ]]; then
     echo "Error: latest tag '${latest_tag}' does not match semver2 format" >&2
     exit 1
   fi
 
   local commit_count
-  if [[ "${latest_tag}" == "v0.0.0" ]]; then
+  if [[ -z "${latest_tag}" ]]; then
     commit_count=$(git rev-list HEAD --count 2>/dev/null || echo "0")
   else
     commit_count=$(git rev-list "${latest_tag}..HEAD" --count 2>/dev/null || echo "0")
   fi
 
   if [[ "${commit_count}" -eq 0 ]]; then
-    if [[ "${latest_tag}" == "v0.0.0" ]]; then
+    if [[ -z "${latest_tag}" ]]; then
       echo "v0.0.1"
       return
     fi
@@ -160,13 +164,13 @@ auto_version_main() {
   fi
 
   local bump
-  if [[ "${latest_tag}" == "v0.0.0" ]]; then
+  if [[ -z "${latest_tag}" ]]; then
     bump=$(git log --pretty=format:"---COMMIT_DELIMITER---%n%B" | determine_bump)
   else
     bump=$(git log "${latest_tag}..HEAD" --pretty=format:"---COMMIT_DELIMITER---%n%B" | determine_bump)
   fi
 
-  apply_bump "${latest_tag}" "${bump}"
+  apply_bump "${base}" "${bump}"
 }
 
 auto_version() {
@@ -186,5 +190,9 @@ auto_version() {
 }
 
 if [[ "${BATS_TEST_SOURCED:-}" != "1" ]]; then
-  auto_version
+  if [[ "${1:-}" == "--latest-tag" ]]; then
+    find_latest_release_tag
+  else
+    auto_version
+  fi
 fi

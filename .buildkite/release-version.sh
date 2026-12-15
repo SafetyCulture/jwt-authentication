@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Computes the release version and stores it in the release-version meta-data
-# for the publish step.
+# for the pack and publish steps, or "none" when there is nothing to release.
 #
 # On the default branch it releases only the tested commit: if the branch has
 # moved on, the newer build releases instead. It keeps above the newest version
@@ -30,6 +30,12 @@ on_default_branch() {
   [ "$BUILDKITE_BRANCH" = "$DEFAULT_BRANCH" ]
 }
 
+nothing_to_release() {
+  echo "$1"
+  buildkite-agent meta-data set release-version none
+  exit 0
+}
+
 # Prints 0 if $1 > $2, else 1 (numeric X.Y.Z only).
 version_gt() {
   local a b i
@@ -45,10 +51,15 @@ version_gt() {
 if on_default_branch; then
   TESTED="$(git rev-parse HEAD)"
   git fetch --quiet origin "$BUILDKITE_BRANCH"
-  if [ "$(git rev-parse FETCH_HEAD)" != "$TESTED" ]; then
-    echo "${BUILDKITE_BRANCH} has moved past the tested commit ${TESTED}; a newer build releases it"
-    buildkite-agent meta-data set release-version ""
-    exit 0
+  TIP="$(git rev-parse FETCH_HEAD)"
+  if [ "$TIP" != "$TESTED" ]; then
+    TIP_TAG="$(git tag --points-at "$TIP" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+    if [ -n "$TIP_TAG" ] && [ "$(git rev-parse "${TIP}^")" = "$TESTED" ]; then
+      echo "${TIP_TAG} was already released from this build's commit; the publish step re-checks it"
+      buildkite-agent meta-data set release-version "$TIP_TAG"
+      exit 0
+    fi
+    nothing_to_release "${BUILDKITE_BRANCH} has moved past the tested commit ${TESTED}; a newer build releases it"
   fi
   git checkout --quiet -B "$BUILDKITE_BRANCH" "$TESTED"
 fi
@@ -59,7 +70,10 @@ status=$?
 set -o errexit
 
 if [ "$status" -eq 3 ]; then
-  VERSION="$(git describe --tags --abbrev=0 --match='v[0-9]*.[0-9]*.[0-9]*' --exclude='v*-*' --exclude='v*+*')"
+  if ! on_default_branch; then
+    nothing_to_release "No commits since the last release; nothing to preview"
+  fi
+  VERSION="$(bash "$SCRIPT_DIR/auto-version.sh" --latest-tag)"
   echo "Nothing new to release; the publish step re-checks ${VERSION}"
   buildkite-agent meta-data set release-version "$VERSION"
   exit 0
@@ -137,9 +151,7 @@ RELEASE_SHA="$(
 status=$?
 set -o errexit
 if [ "$status" -eq 3 ]; then
-  echo "${BUILDKITE_BRANCH} moved on while releasing; a newer build releases it"
-  buildkite-agent meta-data set release-version ""
-  exit 0
+  nothing_to_release "${BUILDKITE_BRANCH} moved on while releasing; a newer build releases it"
 elif [ "$status" -ne 0 ]; then
   exit "$status"
 fi
