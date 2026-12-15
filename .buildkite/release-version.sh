@@ -36,6 +36,28 @@ nothing_to_release() {
   exit 0
 }
 
+# Prints the output of npm view, or nothing if the package is not published
+# yet. Fails on any other error, so a registry outage stops the job.
+registry_view() {
+  local out err status
+  err="$(mktemp)"
+  set +o errexit
+  out="$(npm view "$@" 2>"$err")"
+  status=$?
+  set -o errexit
+  if [ "$status" -ne 0 ]; then
+    if grep -q 'E404' "$err"; then
+      rm -f "$err"
+      return 0
+    fi
+    cat "$err" >&2
+    rm -f "$err"
+    return 1
+  fi
+  rm -f "$err"
+  printf '%s' "$out"
+}
+
 # Prints 0 if $1 > $2, else 1 (numeric X.Y.Z only).
 version_gt() {
   local a b i
@@ -108,7 +130,7 @@ printf '@safetyculture:registry=https://npm.pkg.github.com\n//npm.pkg.github.com
 export NPM_CONFIG_USERCONFIG="$NPM_AUTH_CONFIG"
 
 PACKAGE_NAME="$(node -p 'require("./package.json").name')"
-PUBLISHED_MAX="$(npm view "$PACKAGE_NAME" versions --json 2>/dev/null | node -e '
+PUBLISHED_MAX="$(registry_view "$PACKAGE_NAME" versions --json | node -e '
 let s = "";
 process.stdin.on("data", (d) => (s += d)).on("end", () => {
   let v = [];

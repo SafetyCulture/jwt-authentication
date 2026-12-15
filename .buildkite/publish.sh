@@ -39,6 +39,28 @@ if npm view "${PACKAGE_NAME}@${NPM_VERSION}" version >/dev/null 2>&1; then
   exit 0
 fi
 
+# Prints the output of npm view, or nothing if the package is not published
+# yet. Fails on any other error, so a registry outage stops the job.
+registry_view() {
+  local out err status
+  err="$(mktemp)"
+  set +o errexit
+  out="$(npm view "$@" 2>"$err")"
+  status=$?
+  set -o errexit
+  if [ "$status" -ne 0 ]; then
+    if grep -q 'E404' "$err"; then
+      rm -f "$err"
+      return 0
+    fi
+    cat "$err" >&2
+    rm -f "$err"
+    return 1
+  fi
+  rm -f "$err"
+  printf '%s' "$out"
+}
+
 # Prints 0 if $1 > $2, else 1 (numeric X.Y.Z only).
 version_gt() {
   local a b i
@@ -53,7 +75,7 @@ version_gt() {
 
 if [ "$BUILDKITE_BRANCH" = "$DEFAULT_BRANCH" ]; then
   DIST_TAG="latest"
-  LATEST="$(npm view "$PACKAGE_NAME" dist-tags.latest 2>/dev/null || true)"
+  LATEST="$(registry_view "$PACKAGE_NAME" dist-tags.latest)"
   if [ -n "$LATEST" ] && version_gt "$LATEST" "$NPM_VERSION"; then
     DIST_TAG="superseded"
     echo "latest is already ${LATEST}; publishing ${NPM_VERSION} without moving it"
