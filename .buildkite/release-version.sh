@@ -3,10 +3,12 @@
 # for the publish step.
 #
 # On the default branch it releases only the tested commit: if the branch has
-# moved on, the newer build releases instead. It skips versions already in the
-# registry, records the version in package.json, commits it and tags the commit,
-# then pushes both in one atomic push. It runs no dependency code: npm is only
-# used with --ignore-scripts or to query the registry, and nothing is installed.
+# moved on, the newer build releases instead. It keeps above the newest version
+# in the registry and skips versions already there, records the version in
+# package.json, and has the release bot commit it and tag the commit through the
+# GitHub API, so the commit is signed and only lands if the branch is still at
+# the tested commit. It runs no dependency code: npm is only used with
+# --ignore-scripts or to query the registry, and nothing is installed.
 # GH_RELEASE_TOKEN (releaser) and GITHUB_TOKEN (releaser-packages) come from
 # gh-authenticator and are only needed there.
 
@@ -92,6 +94,20 @@ printf '@safetyculture:registry=https://npm.pkg.github.com\n//npm.pkg.github.com
 export NPM_CONFIG_USERCONFIG="$NPM_AUTH_CONFIG"
 
 PACKAGE_NAME="$(node -p 'require("./package.json").name')"
+PUBLISHED_MAX="$(npm view "$PACKAGE_NAME" versions --json 2>/dev/null | node -e '
+let s = "";
+process.stdin.on("data", (d) => (s += d)).on("end", () => {
+  let v = [];
+  try { v = [].concat(JSON.parse(s || "[]")); } catch {}
+  const stable = v.filter((x) => /^\d+\.\d+\.\d+$/.test(x));
+  stable.sort((a, b) => a.split(".").map(Number).reduce((c, n, i) => c || n - b.split(".").map(Number)[i], 0));
+  console.log(stable.pop() || "");
+});')"
+if [ -n "$PUBLISHED_MAX" ] && ! version_gt "${VERSION#v}" "$PUBLISHED_MAX"; then
+  IFS=. read -r major minor patch <<<"$PUBLISHED_MAX"
+  VERSION="v${major}.${minor}.$((patch + 1))"
+  echo "The registry already has ${PUBLISHED_MAX}; releasing ${VERSION} so latest never moves back"
+fi
 while npm view "${PACKAGE_NAME}@${VERSION#v}" version >/dev/null 2>&1; do
   IFS=. read -r major minor patch <<<"${VERSION#v}"
   echo "${PACKAGE_NAME}@${VERSION#v} is already in the registry; trying the next patch"
@@ -99,20 +115,34 @@ while npm view "${PACKAGE_NAME}@${VERSION#v}" version >/dev/null 2>&1; do
 done
 NPM_VERSION="${VERSION#v}"
 
-echo "--- :git: Recording ${NPM_VERSION} in package.json and tagging ${VERSION}"
+echo "--- :github: Recording ${NPM_VERSION} in package.json and tagging ${VERSION}"
 npm version --no-git-tag-version --allow-same-version --ignore-scripts "$NPM_VERSION" >/dev/null
-git add package.json
-if [ -f package-lock.json ]; then
-  git add package-lock.json
-fi
-if ! git diff --cached --quiet; then
-  export GIT_COMMITTER_NAME="$BUILDKITE_BUILD_CREATOR"
-  export GIT_COMMITTER_EMAIL="$BUILDKITE_BUILD_CREATOR_EMAIL"
-  git commit --quiet -m "${NPM_VERSION} [skip ci]" --author="$BUILDKITE_BUILD_CREATOR <$BUILDKITE_BUILD_CREATOR_EMAIL>"
-fi
-git tag "$VERSION"
+CHANGED=()
+for file in package.json package-lock.json; do
+  if [ -f "$file" ] && ! git diff --quiet -- "$file"; then
+    CHANGED+=("$file")
+  fi
+done
 
-push_url="https://x-access-token:${GH_RELEASE_TOKEN}@github.com/${BUILDKITE_REPO#*github.com[:/]}"
-git push --quiet --atomic "$push_url" "HEAD:${BUILDKITE_BRANCH}" "refs/tags/${VERSION}"
+set +o errexit
+RELEASE_SHA="$(
+  GH_TOKEN="$GH_RELEASE_TOKEN" \
+    GITHUB_REPOSITORY="$(printf '%s' "${BUILDKITE_REPO#*github.com[:/]}" | sed 's/\.git$//')" \
+    BRANCH="$BUILDKITE_BRANCH" \
+    HEAD_OID="$TESTED" \
+    MESSAGE="${NPM_VERSION} [skip ci]" \
+    BODY="Released by ${BUILDKITE_BUILD_URL:-Buildkite}" \
+    node "$SCRIPT_DIR/release-commit.mjs" "$VERSION" "${CHANGED[@]}"
+)"
+status=$?
+set -o errexit
+if [ "$status" -eq 3 ]; then
+  echo "${BUILDKITE_BRANCH} moved on while releasing; a newer build releases it"
+  buildkite-agent meta-data set release-version ""
+  exit 0
+elif [ "$status" -ne 0 ]; then
+  exit "$status"
+fi
+echo "Tagged ${VERSION} at ${RELEASE_SHA}"
 
 buildkite-agent meta-data set release-version "$VERSION"
