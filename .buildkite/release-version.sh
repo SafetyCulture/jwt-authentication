@@ -2,10 +2,13 @@
 # Computes the release version and stores it in the release-version meta-data
 # for the publish step.
 #
-# On the default branch it also records the version in package.json, commits it
-# and tags the commit, then pushes both in one atomic push. It runs no dependency
-# code: npm is only used with --ignore-scripts, and nothing is installed.
-# GH_RELEASE_TOKEN (gh-authenticator, type releaser) is only needed there.
+# On the default branch it releases only the tested commit: if the branch has
+# moved on, the newer build releases instead. It skips versions already in the
+# registry, records the version in package.json, commits it and tags the commit,
+# then pushes both in one atomic push. It runs no dependency code: npm is only
+# used with --ignore-scripts or to query the registry, and nothing is installed.
+# GH_RELEASE_TOKEN (releaser) and GITHUB_TOKEN (releaser-packages) come from
+# gh-authenticator and are only needed there.
 
 set -o nounset
 set -o errexit
@@ -38,8 +41,14 @@ version_gt() {
 }
 
 if on_default_branch; then
-  git checkout --quiet "$BUILDKITE_BRANCH"
-  git pull --quiet --ff-only origin "$BUILDKITE_BRANCH"
+  TESTED="$(git rev-parse HEAD)"
+  git fetch --quiet origin "$BUILDKITE_BRANCH"
+  if [ "$(git rev-parse FETCH_HEAD)" != "$TESTED" ]; then
+    echo "${BUILDKITE_BRANCH} has moved past the tested commit ${TESTED}; a newer build releases it"
+    buildkite-agent meta-data set release-version ""
+    exit 0
+  fi
+  git checkout --quiet -B "$BUILDKITE_BRANCH" "$TESTED"
 fi
 
 set +o errexit
@@ -63,6 +72,7 @@ if ! on_default_branch; then
 fi
 
 : "${GH_RELEASE_TOKEN:?GH_RELEASE_TOKEN is not set}"
+: "${GITHUB_TOKEN:?GITHUB_TOKEN is not set}"
 
 RECORDED="$(node -p 'require("./package.json").version')"
 if ! version_gt "${VERSION#v}" "$RECORDED"; then
@@ -74,6 +84,19 @@ if ! version_gt "${VERSION#v}" "$RECORDED"; then
   fi
   echo "package.json (${RECORDED}) is not behind the tags; releasing ${VERSION}"
 fi
+
+NPM_AUTH_CONFIG="$(mktemp)"
+trap 'rm -f "$NPM_AUTH_CONFIG"' EXIT
+chmod 600 "$NPM_AUTH_CONFIG"
+printf '@safetyculture:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=%s\n' "$GITHUB_TOKEN" >"$NPM_AUTH_CONFIG"
+export NPM_CONFIG_USERCONFIG="$NPM_AUTH_CONFIG"
+
+PACKAGE_NAME="$(node -p 'require("./package.json").name')"
+while npm view "${PACKAGE_NAME}@${VERSION#v}" version >/dev/null 2>&1; do
+  IFS=. read -r major minor patch <<<"${VERSION#v}"
+  echo "${PACKAGE_NAME}@${VERSION#v} is already in the registry; trying the next patch"
+  VERSION="v${major}.${minor}.$((patch + 1))"
+done
 NPM_VERSION="${VERSION#v}"
 
 echo "--- :git: Recording ${NPM_VERSION} in package.json and tagging ${VERSION}"

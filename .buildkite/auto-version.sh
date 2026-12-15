@@ -4,7 +4,8 @@
 #
 # Vendored from SafetyCulture/APISchema scripts/version/auto-version.sh, itself
 # derived from SafetyCulture/pipeline-buildkite-plugin. Same policy as APISchema:
-# breaking changes bump minor; a major bump needs a manual vX.0.0 tag.
+# breaking changes bump minor. For a major, set package.json to X.0.0; the
+# release step releases a package.json version that has no tag yet.
 #
 #   feat: / feat(scope):              -> minor
 #   type!: / BREAKING CHANGE          -> minor

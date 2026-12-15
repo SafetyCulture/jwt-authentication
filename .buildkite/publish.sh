@@ -12,6 +12,10 @@ set -o pipefail
 : "${GITHUB_TOKEN:?GITHUB_TOKEN is not set}"
 
 VERSION="$(buildkite-agent meta-data get release-version)"
+if [ -z "$VERSION" ]; then
+  echo "Nothing to publish"
+  exit 0
+fi
 NPM_VERSION="${VERSION#v}"
 DEFAULT_BRANCH="${BUILDKITE_PIPELINE_DEFAULT_BRANCH:-$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's#^origin/##')}"
 

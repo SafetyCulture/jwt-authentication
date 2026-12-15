@@ -1,10 +1,28 @@
 x-images:
   node: &image-node 288761735648.dkr.ecr.us-east-1.amazonaws.com/safetyculture/ci/node:22-alpine3.24
 
+x-plugins:
+  node-store: &node-store
+    safetyculture/cache-v2#v1.1.0:
+      caches:
+        - id: node-store
+          key: 'node/store/{{ runner.os }}-{{ runner.arch }}/node22-npm/{{ sha256 "package-lock.json" }}'
+          paths:
+            - /workspace/.cache/node-store
+          restore-keys:
+            - 'node/store/{{ runner.os }}-{{ runner.arch }}/node22-npm/'
+
+x-env:
+  node-store: &node-store-env
+    npm_config_cache: /workspace/.cache/node-store
+
 steps:
   - label: ":node: Run Tests"
     command: .buildkite/test.sh
     image: *image-node
+    env: *node-store-env
+    plugins:
+      - *node-store
 
   - wait: ~
 
@@ -21,6 +39,8 @@ steps:
       - safetyculture/gh-authenticator#latest:
           type: releaser
           env-var: GH_RELEASE_TOKEN
+      - safetyculture/gh-authenticator#latest:
+          type: releaser-packages
 
   - label: ":label: Preview version"
     if: build.branch != pipeline.default_branch
@@ -33,6 +53,8 @@ steps:
     command: .buildkite/publish.sh
     image: *image-node
     timeout_in_minutes: 20
+    env: *node-store-env
     plugins:
       - safetyculture/gh-authenticator#latest:
           type: releaser-packages
+      - *node-store
