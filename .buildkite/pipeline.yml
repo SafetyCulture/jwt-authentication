@@ -1,18 +1,23 @@
-env:
-  TARGET_ECS_SERVICE: jwt-authentication
+x-images:
+  node: &image-node 288761735648.dkr.ecr.us-east-1.amazonaws.com/safetyculture/ci/node:22-alpine3.24
 
 steps:
-  - name: ":node: Run Tests"
-    command: "/etc/buildkite-agent/buildkite-scripts/ecs-npm-multistage-docker-build.sh -b"
+  - label: ":node: Run Tests"
+    command: .buildkite/test.sh
+    image: *image-node
 
   - wait: ~
 
   - block: "Publish branch to GitHub registry"
     branches: "!master"
 
-  - name: "Publish to GitHub registry"
-    command: /etc/buildkite-agent/buildkite-scripts/gh-publish.sh
+  - label: ":npm: Publish to GitHub registry"
+    command: .buildkite/publish.sh
+    image: *image-node
     timeout_in_minutes: 20
-    agents:
-      type: aws-buildkite-agent
-
+    plugins:
+      - safetyculture/gh-authenticator#latest:
+          type: releaser-packages
+      - safetyculture/gh-authenticator#latest:
+          type: releaser
+          env-var: GH_RELEASE_TOKEN
