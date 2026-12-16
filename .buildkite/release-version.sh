@@ -25,6 +25,8 @@ fi
 
 DEFAULT_BRANCH="${BUILDKITE_PIPELINE_DEFAULT_BRANCH:-$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's#^origin/##')}"
 export RELEASE_BRANCH="$DEFAULT_BRANCH"
+REPOSITORY="$(printf '%s' "${BUILDKITE_REPO#*github.com[:/]}" | sed 's/\.git$//')"
+STABLE_TAG='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 
 on_default_branch() {
   [ "$BUILDKITE_BRANCH" = "$DEFAULT_BRANCH" ]
@@ -70,17 +72,79 @@ version_gt() {
   return 1
 }
 
+# Prints the version that commit $1 records if it is the release commit for
+# its parent $2: its only parent is $2 and it changes nothing but the version
+# in package.json and package-lock.json.
+release_commit_version() {
+  local commit="$1" parent="$2" file
+  [ "$(git rev-list --parents -n 1 "$commit")" = "${commit} ${parent}" ] || return 1
+  ! git diff --quiet "$parent" "$commit" -- package.json || return 1
+  while IFS= read -r file; do
+    case "$file" in
+      package.json | package-lock.json) ;;
+      *) return 1 ;;
+    esac
+  done < <(git diff --name-only "$parent" "$commit")
+  node -e '
+const { execFileSync } = require("node:child_process");
+const [parent, commit] = process.argv.slice(1);
+const read = (rev, file) => {
+  try { return JSON.parse(execFileSync("git", ["show", rev + ":" + file], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })); } catch { return undefined; }
+};
+const strip = (json) => {
+  if (!json) return json;
+  const copy = structuredClone(json);
+  delete copy.version;
+  if (copy.packages?.[""]) delete copy.packages[""].version;
+  return JSON.stringify(copy);
+};
+const version = read(commit, "package.json").version;
+for (const file of ["package.json", "package-lock.json"]) {
+  const before = read(parent, file);
+  const after = read(commit, file);
+  if (strip(before) !== strip(after)) process.exit(1);
+  if (after && (after.version !== version || (after.packages?.[""] && after.packages[""].version !== version))) process.exit(1);
+}
+console.log(version);
+' "$parent" "$commit"
+}
+
+# After the branch has moved on, finishes the release this build already
+# recorded: a stable tag on the tested commit, or the release commit on top of
+# it, which is tagged now if tagging failed. Returns if there is none.
+resume_release() {
+  local tag child version sha
+  tag="$(git tag --points-at "$TESTED" | grep -E "$STABLE_TAG" | head -n 1 || true)"
+  if [ -z "$tag" ]; then
+    child="$(git rev-list --first-parent --reverse "${TESTED}..${TIP}" | sed -n 1p)"
+    [ -n "$child" ] || return 0
+    version="$(release_commit_version "$child" "$TESTED")" || return 0
+    tag="v${version}"
+    [[ "$tag" =~ $STABLE_TAG ]] || return 0
+    sha="$(git rev-parse --quiet --verify "refs/tags/${tag}^{commit}" || true)"
+    if [ -z "$sha" ]; then
+      echo "--- :github: Tagging ${tag} at this build's release commit ${child}"
+      GH_TOKEN="${GH_RELEASE_TOKEN:?GH_RELEASE_TOKEN is not set}" \
+        GITHUB_REPOSITORY="$REPOSITORY" \
+        BRANCH="$BUILDKITE_BRANCH" \
+        HEAD_OID="$child" \
+        MESSAGE="Tag ${tag}" \
+        node "$SCRIPT_DIR/release-commit.mjs" "$tag" >/dev/null
+    elif [ "$sha" != "$child" ]; then
+      nothing_to_release "${tag} is already at ${sha}, not at this build's release commit ${child}"
+    fi
+  fi
+  echo "${tag} was already released from this build's commit; the publish step re-checks it"
+  buildkite-agent meta-data set release-version "$tag"
+  exit 0
+}
+
 if on_default_branch; then
   TESTED="$(git rev-parse HEAD)"
   git fetch --quiet origin "$BUILDKITE_BRANCH"
   TIP="$(git rev-parse FETCH_HEAD)"
   if [ "$TIP" != "$TESTED" ]; then
-    TIP_TAG="$(git tag --points-at "$TIP" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
-    if [ -n "$TIP_TAG" ] && [ "$(git rev-parse "${TIP}^")" = "$TESTED" ]; then
-      echo "${TIP_TAG} was already released from this build's commit; the publish step re-checks it"
-      buildkite-agent meta-data set release-version "$TIP_TAG"
-      exit 0
-    fi
+    resume_release
     nothing_to_release "${BUILDKITE_BRANCH} has moved past the tested commit ${TESTED}; a newer build releases it"
   fi
   git checkout --quiet -B "$BUILDKITE_BRANCH" "$TESTED"
@@ -163,7 +227,7 @@ done
 set +o errexit
 RELEASE_SHA="$(
   GH_TOKEN="$GH_RELEASE_TOKEN" \
-    GITHUB_REPOSITORY="$(printf '%s' "${BUILDKITE_REPO#*github.com[:/]}" | sed 's/\.git$//')" \
+    GITHUB_REPOSITORY="$REPOSITORY" \
     BRANCH="$BUILDKITE_BRANCH" \
     HEAD_OID="$TESTED" \
     MESSAGE="${NPM_VERSION} [skip ci]" \

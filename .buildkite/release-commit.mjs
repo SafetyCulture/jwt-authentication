@@ -2,6 +2,8 @@
 // the branch with createCommitOnBranch, which GitHub signs, then creates the
 // tag on that commit. With no files it tags the expected head instead.
 // Exits 3 if the branch has moved past HEAD_OID, so nothing is recorded.
+// Retries the tag on network and server errors, and succeeds if the tag
+// already points at the commit, so a rerun can finish a release.
 //
 // Usage: node release-commit.mjs <tag> [file ...]
 // Env: GH_TOKEN, GITHUB_REPOSITORY (owner/name), BRANCH, HEAD_OID, MESSAGE,
@@ -31,9 +33,29 @@ async function call(method, path, body) {
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok || json.errors) {
-    throw new Error(`${method} ${path} failed with ${res.status}: ${JSON.stringify(json.errors ?? json)}`);
+    const err = new Error(`${method} ${path} failed with ${res.status}: ${JSON.stringify(json.errors ?? json)}`);
+    err.status = res.status;
+    throw err;
   }
   return json;
+}
+
+async function createTag() {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await call("POST", `/repos/${GITHUB_REPOSITORY}/git/refs`, { ref: `refs/tags/${tag}`, sha });
+      return;
+    } catch (err) {
+      if (err.status === 422) {
+        const existing = await call("GET", `/repos/${GITHUB_REPOSITORY}/git/ref/tags/${encodeURIComponent(tag)}`).catch(() => ({}));
+        if (existing.object?.sha === sha) return;
+        throw err;
+      }
+      if (attempt >= 4 || (err.status !== undefined && err.status < 500)) throw err;
+      console.error(`${err.message}; retrying`);
+      await new Promise((resolve) => setTimeout(resolve, attempt * 2000));
+    }
+  }
 }
 
 let sha = HEAD_OID;
@@ -59,5 +81,5 @@ if (files.length > 0) {
   }
 }
 
-await call("POST", `/repos/${GITHUB_REPOSITORY}/git/refs`, { ref: `refs/tags/${tag}`, sha });
+await createTag();
 console.log(sha);
